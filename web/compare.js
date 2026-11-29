@@ -19,7 +19,9 @@ function createViewer(node, isVideo) {
     let animation = 0;
     let generation = 0;
     let frames = [[], []];
-    let zoom = 1;
+    let zoom = null;
+    let fitScale = 1;
+    let viewAnimation = 0;
     let pan = [0, 0];
     let drag;
 
@@ -54,9 +56,18 @@ function createViewer(node, isVideo) {
     });
     pixels.setAttribute("aria-pressed", "false");
     control(tools, "button", "Fit", () => {
+        zoom = null;
+        pan = [0, 0];
+        cancelAnimationFrame(viewAnimation);
+        viewAnimation = 0;
+        draw();
+    });
+    control(tools, "button", "100% (1:1)", () => {
         zoom = 1;
         pan = [0, 0];
+        pixels.setAttribute("aria-pressed", "true");
         draw();
+        watchViewport();
     });
     control(tools, "button", "Fullscreen", async () => {
         try {
@@ -86,11 +97,25 @@ function createViewer(node, isVideo) {
         return isVideo ? [media.videoWidth, media.videoHeight] : [media.naturalWidth, media.naturalHeight];
     }
 
+    function viewportSize() {
+        const { width, height } = canvas.getBoundingClientRect();
+        return [Math.round(width * devicePixelRatio), Math.round(height * devicePixelRatio)];
+    }
+
+    function watchViewport() {
+        if (viewAnimation || zoom === null) return;
+        viewAnimation = requestAnimationFrame(() => {
+            viewAnimation = 0;
+            const [width, height] = viewportSize();
+            if (width && height && (canvas.width !== width || canvas.height !== height)) draw();
+            watchViewport();
+        });
+    }
+
     function draw() {
         split.hidden = mode.value !== "Wipe";
         gain.hidden = mode.value !== "Difference";
-        const width = Math.round(stage.clientWidth * devicePixelRatio);
-        const height = Math.round(stage.clientHeight * devicePixelRatio);
+        const [width, height] = viewportSize();
         if (!width || !height) return;
         if (canvas.width !== width) canvas.width = width;
         if (canvas.height !== height) canvas.height = height;
@@ -101,7 +126,8 @@ function createViewer(node, isVideo) {
         const sideBySide = mode.value === "Side by side";
         const pane = sideBySide ? width / 2 : width;
         const reference = sources.map(dimensions).sort((a, b) => b[0] * b[1] - a[0] * a[1])[0];
-        const scale = Math.min(pane / reference[0], height / reference[1]) * zoom;
+        fitScale = Math.min(pane / reference[0], height / reference[1]);
+        const scale = zoom ?? fitScale;
         const referenceWidth = reference[0] * scale;
         const referenceHeight = reference[1] * scale;
         context.imageSmoothingEnabled = pixels.getAttribute("aria-pressed") !== "true";
@@ -116,8 +142,9 @@ function createViewer(node, isVideo) {
             context.rect(clipLeft, 0, clipWidth, height);
             context.clip();
             context.globalCompositeOperation = blend;
-            context.drawImage(sources[index], left + (pane - w) / 2 + pan[0] * pane,
-                (height - h) / 2 + pan[1] * height, w, h);
+            const x = left + (pane - w) / 2 + pan[0] * pane;
+            const y = (height - h) / 2 + pan[1] * height;
+            context.drawImage(sources[index], Math.round(x), Math.round(y), w, h);
             context.restore();
         }
 
@@ -267,9 +294,11 @@ function createViewer(node, isVideo) {
     stage.addEventListener("wheel", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        zoom = Math.max(1, Math.min(16, zoom * Math.exp(-event.deltaY * 0.0015)));
-        if (zoom === 1) pan = [0, 0];
+        const min = Math.min(1, fitScale);
+        const max = Math.max(16, fitScale);
+        zoom = Math.max(min, Math.min(max, (zoom ?? fitScale) * Math.exp(-event.deltaY * 0.0015)));
         draw();
+        watchViewport();
     }, { passive: false });
     stage.addEventListener("pointerdown", (event) => {
         if (event.button !== 0 || drag) return;
@@ -283,9 +312,9 @@ function createViewer(node, isVideo) {
         if (drag?.id !== event.pointerId) return;
         const rect = stage.getBoundingClientRect();
         if (drag.wipe) split.value = (event.clientX - rect.left) / rect.width * 100;
-        else if (zoom > 1) {
+        else if (zoom !== null && zoom > fitScale) {
             const pane = mode.value === "Side by side" ? rect.width / 2 : rect.width;
-            const limit = (zoom + 1) / 2;
+            const limit = (zoom / fitScale + 1) / 2;
             pan[0] = Math.max(-limit, Math.min(limit, pan[0] + (event.clientX - drag.x) / pane));
             pan[1] = Math.max(-limit, Math.min(limit, pan[1] + (event.clientY - drag.y) / rect.height));
         }
@@ -320,6 +349,7 @@ function createViewer(node, isVideo) {
         },
         dispose() {
             generation++;
+            cancelAnimationFrame(viewAnimation);
             observer.disconnect();
             resetMedia();
         },
