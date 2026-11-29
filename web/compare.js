@@ -1,0 +1,357 @@
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+
+const compareNodes = new Set(["ClipCompareImage", "ClipCompareVideo"]);
+
+function createViewer(node, isVideo) {
+    const root = document.createElement("div");
+    root.className = "clip-compare";
+    const tools = document.createElement("div");
+    const transport = document.createElement("div");
+    const stage = document.createElement("div");
+    const canvas = document.createElement("canvas");
+    const status = document.createElement("div");
+    status.setAttribute("role", "status");
+    stage.append(canvas);
+    root.append(tools, stage, transport, status);
+    const context = canvas.getContext("2d");
+    let sources = [];
+    let animation = 0;
+    let generation = 0;
+    let frames = [[], []];
+    let zoom = 1;
+    let pan = [0, 0];
+    let drag;
+
+    function control(parent, tag, label, handler) {
+        const element = document.createElement(tag);
+        element.setAttribute("aria-label", label);
+        if (tag === "button") {
+            element.type = "button";
+            element.textContent = label;
+            element.addEventListener("click", handler);
+        } else {
+            element.addEventListener("input", handler);
+        }
+        parent.append(element);
+        return element;
+    }
+
+    function range(parent, label, min, max, step, value, handler) {
+        const input = control(parent, "input", label, handler);
+        Object.assign(input, { type: "range", min, max, step, value });
+        input.title = label;
+        return input;
+    }
+
+    const mode = control(tools, "select", "Compare mode", draw);
+    for (const label of ["Wipe", "Side by side", "Difference"]) mode.add(new Option(label));
+    const split = range(tools, "Wipe position", 0, 100, 1, 50, draw);
+    const gain = range(tools, "Difference gain (1–16×)", 1, 16, 1, 1, draw);
+    const pixels = control(tools, "button", "Pixels", () => {
+        pixels.setAttribute("aria-pressed", String(pixels.getAttribute("aria-pressed") !== "true"));
+        draw();
+    });
+    pixels.setAttribute("aria-pressed", "false");
+    control(tools, "button", "Fit", () => {
+        zoom = 1;
+        pan = [0, 0];
+        draw();
+    });
+    control(tools, "button", "Fullscreen", async () => {
+        try {
+            if (document.fullscreenElement === root) await document.exitFullscreen();
+            else await root.requestFullscreen();
+        } catch {
+            status.textContent = "Fullscreen is unavailable in this window.";
+        }
+    });
+
+    let play, timeline, counter, batch;
+    if (isVideo) {
+        play = control(transport, "button", "Play", togglePlayback);
+        control(transport, "button", "−1 frame", () => stepFrame(-1));
+        control(transport, "button", "+1 frame", () => stepFrame(1));
+        timeline = range(transport, "Playback position", 0, 0, 0.001, 0, () => {
+            pause();
+            seek(Number(timeline.value));
+        });
+        counter = document.createElement("output");
+        transport.append(counter);
+    } else {
+        batch = control(transport, "select", "Image pair", () => loadPair(batch.selectedIndex));
+    }
+
+    function dimensions(media) {
+        return isVideo ? [media.videoWidth, media.videoHeight] : [media.naturalWidth, media.naturalHeight];
+    }
+
+    function draw() {
+        split.hidden = mode.value !== "Wipe";
+        gain.hidden = mode.value !== "Difference";
+        const width = Math.round(stage.clientWidth * devicePixelRatio);
+        const height = Math.round(stage.clientHeight * devicePixelRatio);
+        if (!width || !height) return;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
+        context.fillStyle = "#111417";
+        context.fillRect(0, 0, width, height);
+        if (!sources.every(ready) || sources.length !== 2) return;
+
+        const sideBySide = mode.value === "Side by side";
+        const pane = sideBySide ? width / 2 : width;
+        const reference = sources.map(dimensions).sort((a, b) => b[0] * b[1] - a[0] * a[1])[0];
+        const scale = Math.min(pane / reference[0], height / reference[1]) * zoom;
+        const referenceWidth = reference[0] * scale;
+        const referenceHeight = reference[1] * scale;
+        context.imageSmoothingEnabled = pixels.getAttribute("aria-pressed") !== "true";
+
+        function paint(index, left, clipLeft, clipWidth, blend = "source-over") {
+            const [sourceWidth, sourceHeight] = dimensions(sources[index]);
+            const fit = Math.min(referenceWidth / sourceWidth, referenceHeight / sourceHeight);
+            const w = sourceWidth * fit;
+            const h = sourceHeight * fit;
+            context.save();
+            context.beginPath();
+            context.rect(clipLeft, 0, clipWidth, height);
+            context.clip();
+            context.globalCompositeOperation = blend;
+            context.drawImage(sources[index], left + (pane - w) / 2 + pan[0] * pane,
+                (height - h) / 2 + pan[1] * height, w, h);
+            context.restore();
+        }
+
+        const boundary = width * Number(split.value) / 100;
+        if (sideBySide) {
+            paint(0, 0, 0, pane);
+            paint(1, pane, pane, pane);
+        } else if (mode.value === "Difference") {
+            context.fillStyle = "black";
+            context.fillRect(0, 0, width, height);
+            paint(0, 0, 0, width);
+            paint(1, 0, 0, width, "difference");
+        } else {
+            paint(0, 0, 0, boundary);
+            paint(1, 0, boundary, width - boundary);
+            context.fillStyle = "#fff";
+            context.fillRect(boundary - devicePixelRatio, 0, 2 * devicePixelRatio, height);
+        }
+        canvas.style.filter = mode.value === "Difference" ? `brightness(${gain.value})` : "";
+    }
+
+    function ready(media) {
+        return isVideo ? media.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA : media.complete && media.naturalWidth > 0;
+    }
+
+    function mediaUrl(file) {
+        const { filename, subfolder, type } = file;
+        return api.apiURL(`/view?${new URLSearchParams({ filename, subfolder, type })}`);
+    }
+
+    function resetMedia() {
+        cancelAnimationFrame(animation);
+        for (const media of sources) {
+            if (!isVideo) continue;
+            media.pause();
+            media.removeAttribute("src");
+            media.load();
+        }
+        sources = [];
+        if (isVideo) {
+            play.textContent = "Play";
+            timeline.max = timeline.value = 0;
+            counter.textContent = "";
+        }
+    }
+
+    function loadPair(index) {
+        const revision = ++generation;
+        resetMedia();
+        status.textContent = "Loading previews…";
+        sources = frames.map((files) => {
+            const file = files[files.length === 1 ? 0 : index];
+            const media = document.createElement(isVideo ? "video" : "img");
+            if (isVideo) Object.assign(media, { muted: true, playsInline: true, preload: "auto" });
+            const loaded = () => {
+                if (generation !== revision) return;
+                if (sources.length === 2 && sources.every(ready)) {
+                    status.textContent = sources.map((source, i) =>
+                        `${i ? "After" : "Before"} ${dimensions(source).join(" × ")}`).join("  ·  ");
+                    if (isVideo) {
+                        timeline.max = duration();
+                        if (!frames[0][0]?.fps) status.textContent += " · Frame rate unavailable";
+                        updateTime();
+                    }
+                }
+                draw();
+            };
+            media.addEventListener(isVideo ? "loadeddata" : "load", loaded);
+            if (isVideo) media.addEventListener("seeked", draw);
+            media.addEventListener("error", () => {
+                if (generation === revision) status.textContent = "Preview could not load. Run the workflow again and check the input format.";
+            });
+            media.src = mediaUrl(file);
+            return media;
+        });
+        draw();
+    }
+
+    function duration() {
+        return Math.min(...sources.map((media) => media.duration));
+    }
+
+    function updateTime() {
+        const time = sources[0].currentTime;
+        timeline.value = time;
+        counter.textContent = `${time.toFixed(2)} / ${duration().toFixed(2)} s`;
+    }
+
+    function seek(time) {
+        if (sources.length !== 2 || !Number.isFinite(duration())) return;
+        const target = Math.max(0, Math.min(duration(), time));
+        for (const media of sources) media.currentTime = target;
+        updateTime();
+    }
+
+    function pause() {
+        cancelAnimationFrame(animation);
+        for (const media of sources) media.pause();
+        play.textContent = "Play";
+    }
+
+    function stepFrame(direction) {
+        const fps = frames[0][0]?.fps;
+        if (!fps || sources.length !== 2) return;
+        pause();
+        const frame = Math.floor(sources[0].currentTime * fps + 0.0001);
+        seek((frame + direction + 0.1) / fps);
+    }
+
+    async function togglePlayback() {
+        if (sources.length !== 2 || !sources.every(ready)) return;
+        if (play.textContent === "Pause") {
+            pause();
+            return;
+        }
+        const pair = sources;
+        seek(pair[0].currentTime >= duration() - 0.01 ? 0 : pair[0].currentTime);
+        play.textContent = "Pause";
+        try {
+            await Promise.all(pair.map((media) => media.play()));
+        } catch {
+            if (sources === pair && play.textContent === "Pause") {
+                pause();
+                status.textContent = "Playback could not start.";
+            }
+            return;
+        }
+        function tick() {
+            if (sources !== pair || play.textContent !== "Pause") return;
+            const [master, follower] = pair;
+            if (master.ended || follower.ended || master.currentTime >= duration()) {
+                pause();
+                seek(duration());
+                return;
+            }
+            const tolerance = Math.max(0.02, 1 / (frames[0][0].fps || 30));
+            if (!master.seeking && !follower.seeking && Math.abs(master.currentTime - follower.currentTime) > tolerance) {
+                follower.currentTime = master.currentTime;
+            }
+            updateTime();
+            draw();
+            animation = requestAnimationFrame(tick);
+        }
+        tick();
+    }
+
+    stage.addEventListener("wheel", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        zoom = Math.max(1, Math.min(16, zoom * Math.exp(-event.deltaY * 0.0015)));
+        if (zoom === 1) pan = [0, 0];
+        draw();
+    }, { passive: false });
+    stage.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0 || drag) return;
+        const rect = stage.getBoundingClientRect();
+        const wipe = mode.value === "Wipe" && Math.abs(event.clientX - rect.left - rect.width * split.value / 100) < 16;
+        drag = { id: event.pointerId, x: event.clientX, y: event.clientY, wipe };
+        stage.setPointerCapture(event.pointerId);
+        event.stopPropagation();
+    });
+    stage.addEventListener("pointermove", (event) => {
+        if (drag?.id !== event.pointerId) return;
+        const rect = stage.getBoundingClientRect();
+        if (drag.wipe) split.value = (event.clientX - rect.left) / rect.width * 100;
+        else if (zoom > 1) {
+            const pane = mode.value === "Side by side" ? rect.width / 2 : rect.width;
+            const limit = (zoom + 1) / 2;
+            pan[0] = Math.max(-limit, Math.min(limit, pan[0] + (event.clientX - drag.x) / pane));
+            pan[1] = Math.max(-limit, Math.min(limit, pan[1] + (event.clientY - drag.y) / rect.height));
+        }
+        Object.assign(drag, { x: event.clientX, y: event.clientY });
+        draw();
+    });
+    stage.addEventListener("lostpointercapture", () => { drag = null; });
+    const observer = new ResizeObserver(draw);
+    observer.observe(stage);
+
+    status.textContent = "Connect Before and After, then run the workflow.";
+    transport.hidden = true;
+    node.addDOMWidget("clip_compare", "clip_compare", root, {
+        serialize: false,
+        getMinHeight: () => 275,
+    });
+    draw();
+
+    return {
+        update(output) {
+            const before = output?.clip_compare_before;
+            const after = output?.clip_compare_after;
+            if (!before?.length || !after?.length) return;
+            frames = [before, after];
+            const count = Math.max(before.length, after.length);
+            transport.hidden = !isVideo && count === 1;
+            if (batch) {
+                batch.replaceChildren();
+                for (let i = 1; i <= count; i++) batch.add(new Option(`Pair ${i} / ${count}`));
+            }
+            loadPair(0);
+        },
+        dispose() {
+            generation++;
+            observer.disconnect();
+            resetMedia();
+        },
+    };
+}
+
+app.registerExtension({
+    name: "Opener.ClipCompare",
+    setup() {
+        const stylesheet = document.createElement("link");
+        stylesheet.rel = "stylesheet";
+        stylesheet.href = new URL("./compare.css", import.meta.url).href;
+        document.head.append(stylesheet);
+    },
+    nodeCreated(node) {
+        const className = node.comfyClass ?? node.constructor.comfyClass ?? node.type;
+        if (!compareNodes.has(className)) return;
+        if (typeof node.addDOMWidget !== "function") {
+            console.warn("[Clip Compare] This ComfyUI frontend does not provide addDOMWidget. Update ComfyUI and reload.");
+            return;
+        }
+        const viewer = createViewer(node, className === "ClipCompareVideo");
+        const onExecuted = node.onExecuted;
+        node.onExecuted = function (output) {
+            onExecuted?.apply(this, arguments);
+            viewer.update(output);
+        };
+        const onRemoved = node.onRemoved;
+        node.onRemoved = function () {
+            viewer.dispose();
+            return onRemoved?.apply(this, arguments);
+        };
+        node.setSize([Math.max(node.size[0], 420), Math.max(node.size[1], 335)]);
+    },
+});
