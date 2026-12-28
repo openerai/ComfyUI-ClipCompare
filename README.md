@@ -17,6 +17,7 @@ git clone https://github.com/openerai/ComfyUI-ClipCompare.git
 | 노드 | 연결 |
 | --- | --- |
 | **Image Compare (Before / After)** | `before`와 `after`에 원본과 결과 `IMAGE`를 연결합니다. 같은 길이의 배치는 순서대로 비교하고 한쪽이 한 장이면 각 항목과 비교합니다. |
+| **Load Video for Compare (MKV / MP4)** | MKV, MP4, MOV, M4V, WebM, AVI 파일을 `VIDEO`로 불러옵니다. 버튼으로 파일을 고르거나 노드 위로 끌어다 놓고, 출력을 **Video Compare**의 `before` 또는 `after`에 연결합니다. |
 | **Video Compare (Before / After)** | 두 `VIDEO` 출력을 연결합니다. VideoHelperSuite 등에서 `IMAGE` 프레임 배치가 나오는 경우 각 배치를 기본 **Create Video** 노드에 연결하고 소스에 맞는 FPS를 지정합니다. |
 
 실행하면 노드 안에 미리보기가 표시됩니다. `Wipe`는 화면 경계선 드래그로 원본과 결과를 바꿔 볼 수 있고 `Side by side`는 왼쪽에 원본, 오른쪽에 결과를 표시합니다. `Difference`는 화면에 정렬된 두 미리보기의 차이를 표시하며 슬라이더로 차이를 최대 16배 밝힐 수 있습니다.
@@ -27,11 +28,17 @@ git clone https://github.com/openerai/ComfyUI-ClipCompare.git
 
 미리보기는 ComfyUI의 임시 폴더에 저장됩니다. 재시작 후 미리보기를 다시 보려면 워크플로우를 실행합니다.
 
+### MKV 파일
+
+기본 **Load Video** 노드의 파일 선택 창은 WebM과 MP4만 표시하므로 MKV는 **Load Video for Compare**로 불러옵니다. 비교할 때 임시 H.264 MP4 미리보기로 변환되며 원본 MKV는 바뀌지 않습니다. 긴 영상은 변환에 시간이 걸릴 수 있습니다.
+
+ComfyUI의 업로드 한도(기본 100MB)를 넘는 파일은 ComfyUI의 `input` 폴더에 직접 복사한 뒤 노드 목록을 새로고침(`R`)하면 선택할 수 있습니다. 한도는 실행 옵션 `--max-upload-size`로 늘릴 수도 있습니다.
+
 ## 호환성 문제 해결
 
 | 증상 | 확인할 곳 |
 | --- | --- |
-| 두 노드가 검색되지 않음 | 현재 실행한 빌드의 `custom_nodes/ComfyUI-ClipCompare/__init__.py` 경로와 시작 로그의 커스텀 노드 로드 목록을 확인합니다. ZIP을 이중 폴더로 풀었거나 다른 빌드 폴더에 설치한 경우 경로를 바로잡고 재시작합니다. |
+| 노드가 검색되지 않음 | 현재 실행한 빌드의 `custom_nodes/ComfyUI-ClipCompare/__init__.py` 경로와 시작 로그의 커스텀 노드 로드 목록을 확인합니다. ZIP을 이중 폴더로 풀었거나 다른 빌드 폴더에 설치한 경우 경로를 바로잡고 재시작합니다. |
 | 영상 노드만 검색되지 않음 | 코어에서 기본 `Create Video` 노드와 `VIDEO` 타입을 지원하는지 확인합니다. 영상 API가 없는 빌드에서는 동일 시점의 프레임을 이미지 비교로 연결하거나, Desktop의 해당 빌드 업데이트 기능을 사용합니다. |
 | 노드가 검색되지만 비교 화면이 없음 | 전체 새로고침 후 워크플로우를 다시 실행합니다. 개발자 도구 콘솔에 `[Clip Compare]` 또는 `addDOMWidget` 오류가 있으면 해당 빌드와 함께 제공되는 프런트엔드 버전을 확인합니다. |
 | 영상 미리보기 생성 또는 재생 실패 | 시작 로그나 실행 오류에서 H.264 인코딩 및 파일 형식 오류를 확인합니다. 폭과 높이가 홀수인 입력에서 인코더가 실패하면 짝수 크기로 맞춥니다. 비교 목적이라면 두 영상의 같은 시점에서 프레임을 추출해 이미지 노드로 비교할 수 있습니다. |

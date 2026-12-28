@@ -2,6 +2,72 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 const compareNodes = new Set(["ClipCompareImage", "ClipCompareVideo"]);
+const videoExtensions = [".mkv", ".mp4", ".mov", ".m4v", ".webm", ".avi"];
+
+function isVideoFile(file) {
+    const name = file.name.toLowerCase();
+    return videoExtensions.some((extension) => name.endsWith(extension));
+}
+
+function reportUploadError(detail) {
+    console.error("[Clip Compare]", detail);
+    app.extensionManager?.toast?.add({ severity: "error", summary: "Clip Compare", detail, life: 8000 });
+}
+
+function addVideoUpload(node) {
+    const files = node.widgets?.find((widget) => widget.name === "file");
+    if (!files) return;
+    const idleLabel = "Choose video (MKV, MP4, …)";
+    let uploading = false;
+
+    async function upload(file) {
+        if (uploading) return;
+        uploading = true;
+        button.label = "Uploading…";
+        node.setDirtyCanvas(true, true);
+        try {
+            const body = new FormData();
+            body.append("image", file);
+            const response = await api.fetchApi("/upload/image", { method: "POST", body });
+            if (response.status === 413) {
+                throw new Error("The file exceeds the ComfyUI upload limit. Copy it into the input folder and refresh the node list, or raise --max-upload-size.");
+            }
+            if (!response.ok) throw new Error(`Upload failed (${response.status} ${response.statusText}).`);
+            const { name, subfolder } = await response.json();
+            const path = subfolder ? `${subfolder}/${name}` : name;
+            if (!files.options.values.includes(path)) files.options.values = [...files.options.values, path];
+            files.value = path;
+            files.callback?.(path);
+        } catch (error) {
+            reportUploadError(error.message);
+        } finally {
+            uploading = false;
+            button.label = idleLabel;
+            node.setDirtyCanvas(true, true);
+        }
+    }
+
+    const button = node.addWidget("button", "clip_compare_upload", null, () => {
+        const picker = document.createElement("input");
+        picker.type = "file";
+        // Extensions are listed because some systems have no MIME type for MKV.
+        picker.accept = videoExtensions.join(",");
+        picker.addEventListener("change", () => {
+            if (picker.files[0]) upload(picker.files[0]);
+        });
+        picker.click();
+    }, { serialize: false });
+    button.label = idleLabel;
+    button.serialize = false;
+
+    node.onDragOver = (event) => Boolean(event.dataTransfer?.types?.includes("Files"));
+    node.onDragDrop = (event) => {
+        const file = [...(event.dataTransfer?.files ?? [])].find(isVideoFile);
+        if (!file) return false;
+        upload(file);
+        return true;
+    };
+}
 
 function createViewer(node, isVideo) {
     const root = document.createElement("div");
@@ -366,6 +432,10 @@ app.registerExtension({
     },
     nodeCreated(node) {
         const className = node.comfyClass ?? node.constructor.comfyClass ?? node.type;
+        if (className === "ClipCompareLoadVideo") {
+            addVideoUpload(node);
+            return;
+        }
         if (!compareNodes.has(className)) return;
         if (typeof node.addDOMWidget !== "function") {
             console.warn("[Clip Compare] This ComfyUI frontend does not provide addDOMWidget. Update ComfyUI and reload.");
