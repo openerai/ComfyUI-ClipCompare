@@ -1,3 +1,4 @@
+import mimetypes
 from pathlib import Path
 from uuid import uuid4
 
@@ -5,12 +6,20 @@ import folder_paths
 from nodes import PreviewImage
 
 try:
+    from comfy_api.input_impl import VideoFromFile
     from comfy_api.latest import Types
 
     VIDEO_FORMAT = Types.VideoContainer.MP4
     VIDEO_CODEC = Types.VideoCodec.H264
 except (ImportError, AttributeError):
     VIDEO_FORMAT = VIDEO_CODEC = None
+
+VIDEO_EXTENSIONS = {".mkv", ".mp4", ".mov", ".m4v", ".webm", ".avi"}
+
+# Python does not know .mkv on every system (notably Windows), which hides MKV
+# files from the core Load Video list. Keep an existing registration if present.
+if mimetypes.guess_type("video.mkv")[0] is None:
+    mimetypes.add_type("video/x-matroska", ".mkv")
 
 
 class ClipCompareImage:
@@ -34,6 +43,35 @@ class ClipCompareImage:
             "clip_compare_before": previews.save_images(before, "clip_compare/before")["ui"]["images"],
             "clip_compare_after": previews.save_images(after, "clip_compare/after")["ui"]["images"],
         }}
+
+
+class ClipCompareLoadVideo:
+    CATEGORY = "compare"
+    FUNCTION = "load"
+    RETURN_TYPES = ("VIDEO",)
+    DESCRIPTION = "Load an MKV, MP4, MOV, M4V, WebM or AVI file from the input folder as VIDEO."
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        directory = Path(folder_paths.get_input_directory())
+        files = sorted(
+            path.name for path in directory.iterdir()
+            if path.suffix.lower() in VIDEO_EXTENSIONS and path.is_file()
+        )
+        return {"required": {"file": (files,)}}
+
+    @classmethod
+    def IS_CHANGED(cls, file):
+        return Path(folder_paths.get_annotated_filepath(file)).stat().st_mtime_ns
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, file):
+        if not folder_paths.exists_annotated_filepath(file):
+            return f"Video file not found in the input folder: {file}"
+        return True
+
+    def load(self, file):
+        return (VideoFromFile(folder_paths.get_annotated_filepath(file)),)
 
 
 class ClipCompareVideo:
@@ -85,6 +123,8 @@ class ClipCompareVideo:
 NODE_CLASS_MAPPINGS = {"ClipCompareImage": ClipCompareImage}
 NODE_DISPLAY_NAME_MAPPINGS = {"ClipCompareImage": "Image Compare (Before / After)"}
 if VIDEO_FORMAT is not None:
+    NODE_CLASS_MAPPINGS["ClipCompareLoadVideo"] = ClipCompareLoadVideo
+    NODE_DISPLAY_NAME_MAPPINGS["ClipCompareLoadVideo"] = "Load Video for Compare (MKV / MP4)"
     NODE_CLASS_MAPPINGS["ClipCompareVideo"] = ClipCompareVideo
     NODE_DISPLAY_NAME_MAPPINGS["ClipCompareVideo"] = "Video Compare (Before / After)"
 WEB_DIRECTORY = "./web"
